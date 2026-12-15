@@ -628,6 +628,20 @@ class ALoraLinearVariant(LoraVariant):
             # activation (offset == T), i.e. a plain LoRA forward pass. This is especially helpful for cases like
             # Multi Token Prediction where we append a fixed amount of tokens to the end.
             offset = offsets[0]
+
+            if result.dtype == module.lora_A[active_adapter].weight.dtype:
+                # dtype-uniform: fuse scaling + accumulation into one in-place GEMM
+                # (2 kernels instead of ~7 incl. dtype conversions; addmm_ on views is
+                # differentiable with the same in-place exposure as the setitem form)
+                if result.shape[0] == 1:
+                    a_out = lora_A(x[0, T - offset:, :])  # [offset, r]
+                    result[0, T - offset:, :].addmm_(a_out, lora_B.weight.t(), alpha=scaling)
+                    return result
+                else:
+                    a_out = lora_A(x[:, T - offset:, :])  # [B, offset, r]
+                    b_t = lora_B.weight.t().unsqueeze(0).expand(result.shape[0], -1, -1)
+                    result[:, T - offset:, :].baddbmm_(a_out, b_t, alpha=scaling)
+                    return result
             result[:, T - offset :, :] = result[:, T - offset :, :] + lora_B(lora_A(x[:, T - offset :, :])) * scaling
             return result
 
